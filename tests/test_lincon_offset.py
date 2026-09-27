@@ -7,15 +7,13 @@ optimizer space, where a DV offset shifts the row value); the other wrappers eva
 constraints in user space via ``evaluateLinearConstraints`` (where the offset is already applied).
 These tests cover both code paths, and both of SNOPT's sub-cases:
 
-* ``test_offset_with_nonlinear_constraint``: a nonlinear constraint is present, so SNOPT keeps the
-  linear row on its internal ``A`` path. This is the primary trigger for the bug.
-* ``test_offset_all_linear``: an all-linear problem. SNOPT cannot have zero nonlinear constraints,
-  so it reclassifies the *first* constraint as a dummy nonlinear one (evaluated in user space via the
-  callback) while still evaluating the *remaining* linear rows from ``A``. The bug therefore survives
-  on every linear constraint except the first, so this needs at least two linear constraints to
-  exercise it.
+* ``test_scaling_with_nonlinear_constraint``: a nonlinear constraint is present alongside the linear one.
+  Parameterized over DV scale/offset, constraint scale and objective scale; also checks the multipliers,
+  which SNOPT once dropped for linear rows.
+* ``test_offset_all_linear``: an all-linear problem with two linear constraints, so SNOPT has no nonlinear
+  rows at all.
 
-In every case the optimum must be invariant to the offset.
+In every case the user-space optimum (and multipliers) must be invariant to the scaling and offset.
 """
 
 # Standard Python modules
@@ -89,23 +87,22 @@ class TestLinearConstraintOffset(unittest.TestCase):
         return opt(optProb, sens=sens)
 
     @staticmethod
-    def nonlinear_plus_linear(offset):
-        # The inactive nonlinear constraint keeps SNOPT treating the problem as nonlinear, so the
-        # linear row stays on SNOPT's internal A @ x_opt path (where the bug lives). Without it, SNOPT
-        # would route the lone linear row through the user-space callback and the bug would be masked.
+    def nonlinear_plus_linear(offset, dvScale=1.0, conScale=(1.0, 1.0), objScale=1.0):
+        # The nonlinear constraint (x^2 + y^2 <= 100) is inactive; the linear x + y <= 1 is active with
+        # multiplier -3 (SNOPT sign convention), since grad f = (-3, -3) at (0.5, 0.5).
         optProb = Optimization("nonlinear_plus_linear", nonlinear_objfunc)
-        optProb.addVarGroup("x", 2, lower=-50.0, upper=50.0, value=0.0, offset=offset)
-        optProb.addObj("obj")
-        optProb.addConGroup("nlcon", 1, upper=100.0, wrt=["x"])
-        optProb.addConGroup("lincon", 1, upper=1.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0, 1.0]])})
+        optProb.addVarGroup("x", 2, lower=-50.0, upper=50.0, value=0.0, offset=offset, scale=dvScale)
+        optProb.addObj("obj", scale=objScale)
+        optProb.addConGroup("nlcon", 1, upper=100.0, wrt=["x"], scale=conScale[0])
+        optProb.addConGroup(
+            "lincon", 1, upper=1.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0, 1.0]])}, scale=conScale[1]
+        )
         return optProb
 
     @staticmethod
     def two_linear(offset):
-        # All-linear: SNOPT makes the first constraint (c0) a dummy nonlinear one evaluated in user
-        # space, but still evaluates c1 from A. c0 is loose/inactive; the binding c1 (x + y <= 1) must
-        # be enforced correctly under the offset, i.e. the offset handling must reach linear rows
-        # beyond the dummy.
+        # All-linear: c0 is loose/inactive; the binding c1 (x + y <= 1) must be enforced correctly under
+        # the offset.
         optProb = Optimization("two_linear", linear_objfunc)
         optProb.addVarGroup("x", 2, lower=-50.0, upper=50.0, value=0.0, offset=offset)
         optProb.addObj("obj")
@@ -113,11 +110,30 @@ class TestLinearConstraintOffset(unittest.TestCase):
         optProb.addConGroup("c1", 1, upper=1.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0, 1.0]])})
         return optProb
 
-    @parameterized.expand(["SNOPT", "SLSQP", "IPOPT"])
-    def test_offset_with_nonlinear_constraint(self, optName):
-        for offset in (0.0, 3.0):
-            sol = self.optimize(optName, self.nonlinear_plus_linear(offset), nonlinear_sens, "nl")
-            assert_allclose(sol.xStar["x"], [0.5, 0.5], atol=1e-5, rtol=1e-5)
+    @parameterized.expand(
+        [
+            (f"{optName}_{name}", optName, offset, dvScale, conScale, objScale)
+            for optName in ["SNOPT", "SLSQP", "IPOPT"]
+            for name, offset, dvScale, conScale, objScale in [
+                ("unscaled", 0.0, 1.0, (1.0, 1.0), 1.0),
+                ("dv_scale", 0.0, 5.0, (1.0, 1.0), 1.0),
+                ("dv_offset", 3.0, 1.0, (1.0, 1.0), 1.0),
+                ("con_scale", 0.0, 1.0, (0.01, 10.0), 1.0),
+                ("obj_scale", 0.0, 1.0, (1.0, 1.0), 0.01),
+                ("combined", 3.0, 5.0, (0.01, 10.0), 0.01),
+            ]
+        ]
+    )
+    def test_scaling_with_nonlinear_constraint(self, label, optName, offset, dvScale, conScale, objScale):
+        optProb = self.nonlinear_plus_linear(offset, dvScale=dvScale, conScale=conScale, objScale=objScale)
+        sol = self.optimize(optName, optProb, nonlinear_sens, f"nl_{label}")
+        assert_allclose(sol.xStar["x"], [0.5, 0.5], atol=1e-5, rtol=1e-5)
+        assert_allclose(sol.fStar, 4.5, atol=1e-5, rtol=1e-5)
+        # SLSQP does not report multipliers; IPOPT uses the opposite sign convention to SNOPT
+        if optName != "SLSQP":
+            lambda_sign = -1.0 if optName == "IPOPT" else 1.0
+            assert_allclose(lambda_sign * sol.lambdaStar["nlcon"], 0.0, atol=1e-5)
+            assert_allclose(lambda_sign * sol.lambdaStar["lincon"], -3.0, atol=1e-5, rtol=1e-5)
 
     @parameterized.expand(["SNOPT", "SLSQP", "IPOPT"])
     def test_offset_all_linear(self, optName):
