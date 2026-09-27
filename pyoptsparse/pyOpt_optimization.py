@@ -1241,6 +1241,8 @@ class Optimization:
         dtype: str = "d",
         natural: bool = False,
         multipliers: bool = False,
+        indices: npt.NDArray[np.int_] | None = None,
+        fact: npt.NDArray[np.floating] | None = None,
     ) -> Dict1DType:
         """A function that converts an array of constraints into a dictionary
 
@@ -1270,6 +1272,13 @@ class Optimization:
             multipliers or the constraint values. In the case of multipliers,
             no constraint offset should be applied.
 
+        indices : array, optional
+            Natural constraint index of each entry of ``fcon_in``. Defaults to ``jacIndices``. Needed when ``fcon_in``
+            has a different layout, e.g. SNOPT multipliers cover all rows while ``jacIndices`` covers nonlinear rows.
+
+        fact : array, optional
+            Sign factor of each entry of ``fcon_in``, matching ``indices``. Defaults to ``fact``.
+
         Warnings
         --------
         This function should not need to be called by the user
@@ -1281,27 +1290,32 @@ class Optimization:
         if not hasattr(self, "jacIndicesInv"):
             self.jacIndicesInv = np.argsort(self.jacIndices)
 
+        if indices is None:
+            indices = self.jacIndices
+        if fact is None:
+            fact = self.fact
+
         # Unscale the nonlinear constraints
         if not natural:
             if self.nCon > 0:
-                m = len(self.jacIndices)
+                m = len(indices)
                 # Apply the offset (if this is for constraint values)
                 if not multipliers:
                     fcon_in[:m] += self.offset
 
-                # Since self.fact elements are unit magnitude and the
+                # Since fact elements are unit magnitude and the
                 # values are either 1 or -1...
-                fcon_in[:m] = self.fact * fcon_in[:m]
+                fcon_in[:m] = fact * fcon_in[:m]
 
         # Perform constraint scaling
         if scaled:
-            m = len(self.jacIndices)
-            fcon_in[:m] = fcon_in[:m] * self.conScale[self.jacIndices]
+            m = len(indices)
+            fcon_in[:m] = fcon_in[:m] * self.conScale[indices]
 
         fcon_unique = fcon_in
         if multipliers:
             fcon_unique = np.zeros(self.nCon)
-            for i, j in enumerate(self.jacIndices):
+            for i, j in enumerate(indices):
                 if np.abs(fcon_unique[j]) < np.abs(fcon_in[i]):
                     fcon_unique[j] = fcon_in[i]
 
