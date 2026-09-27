@@ -83,6 +83,8 @@ class TestSNOPTBug(unittest.TestCase):
         tol = 1e-6
         assert_allclose(sol.xStar["x"], 7.166667, atol=tol, rtol=tol)
         assert_allclose(sol.xStar["y"], -7.833333, atol=tol, rtol=tol)
+        # grad f = (0.5, -0.5) = lambda * grad(-x + y)
+        assert_allclose(sol.lambdaStar["con"], -0.5, atol=tol, rtol=tol)
 
     def test_opt_bug1(self):
         # Due to a new feature, there is a TypeError when you optimize a model without a constraint.
@@ -177,9 +179,12 @@ class TestSNOPTBug(unittest.TestCase):
         # Objective
         optProb.addObj("obj")
 
-        # Inequality x >= 0 added before equality x - y = 0
-        optProb.addConGroup("ineq", 1, lower=0.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0]])})
-        optProb.addConGroup("eq", 1, lower=0.0, upper=0.0, wrt=["x", "y"], linear=True, jac={"x": 1.0, "y": -1.0})
+        # Inequality x >= 0 added before equality x - y = 0. The non-unit scales must not change the user-space
+        # solution or multipliers.
+        optProb.addConGroup("ineq", 1, lower=0.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0]])}, scale=10.0)
+        optProb.addConGroup(
+            "eq", 1, lower=0.0, upper=0.0, wrt=["x", "y"], linear=True, jac={"x": 1.0, "y": -1.0}, scale=0.1
+        )
 
         test_name = "bugfix_SNOPT_all_linear_inequality_before_equality"
         optOptions = {
@@ -201,6 +206,10 @@ class TestSNOPTBug(unittest.TestCase):
         assert_allclose(sol.xStar["x"], 0.0, atol=tol, rtol=tol)
         assert_allclose(sol.xStar["y"], 0.0, atol=tol, rtol=tol)
         assert_allclose(sol.fStar, 22.0, atol=tol, rtol=tol)
+        # grad f = (-6, 8) = lambda_ineq * (1, 0) + lambda_eq * (1, -1); also checks the multipliers are mapped back
+        # from the optimizer ordering (eq first) to the natural ordering (ineq first)
+        assert_allclose(sol.lambdaStar["ineq"], 2.0, atol=tol, rtol=tol)
+        assert_allclose(sol.lambdaStar["eq"], -8.0, atol=tol, rtol=tol)
 
 
 if __name__ == "__main__":

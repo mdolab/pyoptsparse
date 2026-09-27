@@ -71,6 +71,10 @@ class TestLarge(OptTest):
             self.N = 10000
         else:
             self.N = 500
+        # Only con3 and the first row of lincon (x + y[0] >= 2) are active
+        lincon = np.zeros(self.N)
+        lincon[0] = 1.0
+        self.lambdaStar = {"con1": [0.0], "con2": [0.0], "con3": [3.0], "lincon": lincon}
 
         # Optimization Object
         self.optProb = Optimization("large and sparse", self.objfunc, sens=self.sens)
@@ -113,7 +117,8 @@ class TestLarge(OptTest):
         self.optName = optName
         self.setup_optProb(sparse=sparse)
         sol = self.optimize()
-        self.assert_solution_allclose(sol, 1e-5, partial_x=True)
+        lambda_sign = -1.0 if optName == "IPOPT" else 1.0
+        self.assert_solution_allclose(sol, 1e-5, partial_x=True, lambda_sign=lambda_sign)
 
     def test_dense_workspace_too_small(self):
         self.optName = "SNOPT"
