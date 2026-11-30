@@ -64,6 +64,15 @@ class TestNSGA2(OptTest):
             assert_allclose(sol.fStar["obj1"], 12.0, atol=tol, rtol=tol)
             assert_allclose(sol.fStar["obj2"], 0.0, atol=tol, rtol=tol)
 
+    def test_repeated_runs(self):
+        # Regression: the second NSGA2 run in one process used to segfault (dangling callback reference)
+        optOptions = {"maxGen": 20, "seed": 1}
+        sols = []
+        for _ in range(2):
+            self.setup_optProb(1)
+            sols.append(self.optimize(optOptions=optOptions))
+        assert_allclose(sols[1].fStar, sols[0].fStar)
+
     def test_options(self):
         with self.assertRaises(ValueError):
             # PopSize must be a multiple of 4
