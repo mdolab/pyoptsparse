@@ -46,10 +46,9 @@ static PyObject *py_fobjcon = NULL;
 /* Initialize Python callback function pointer */
 void set_pyfunc(PyObject *pyfunc)
 {
-	Py_XDECREF(py_fobjcon);
 	Py_XINCREF(pyfunc);
+	Py_XDECREF(py_fobjcon);
 	py_fobjcon = pyfunc;
-	Py_XDECREF(pyfunc);
 }
 
 /* C <-> Python callback */
