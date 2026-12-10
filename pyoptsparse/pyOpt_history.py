@@ -540,7 +540,10 @@ class History:
 
         allowSens: bool
             flag to specify whether gradient evaluation iterations are allowed.
-            If true, it is up to the user to ensure that the callCounters specified contain the information requested.
+            Gradient evaluations do not store function values, such as the objectives and constraints.
+            If such a value is requested in `names` and one of the callCounters is a gradient evaluation, an error is raised.
+            If `names` is None, such values are left out instead, and the other values are
+            returned for all callCounters.
 
         Returns
         -------
@@ -660,6 +663,33 @@ class History:
         for i in callCounters:
             val = self._readValidCallCounter(i, user_specified_callCounter, allowSens, major)
             if val is not None:  # if i is valid
+                if "funcs" not in val.keys():
+                    # this is a gradient evaluation, which does not store the function values
+                    missingNames = {
+                        name
+                        for name in names
+                        if name != "xuser"
+                        and name not in self.DVNames
+                        and (
+                            name in self.conNames
+                            or name in self.objNames
+                            or name in self.extraFuncsNames
+                            or name not in val.keys()
+                        )
+                    }
+                    if len(missingNames) > 0:
+                        if namesGiven:
+                            raise ValueError(
+                                f"callCounter {i} is a gradient evaluation and does not contain the values {sorted(missingNames)}. "
+                                + "Remove these names, or remove the gradient evaluations from callCounters."
+                            )
+                        names = names.difference(missingNames)
+                        for name in missingNames:
+                            data.pop(name)
+                        pyOptSparseWarning(
+                            f"The names {sorted(missingNames)} are not stored at gradient evaluations "
+                            + "and are not returned, since allowSens is True."
+                        )
                 conDict, objDict, DVDict = self._processIterDict(val, scale=scale)
                 for name in names:
                     if name == "xuser":
