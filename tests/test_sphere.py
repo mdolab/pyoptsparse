@@ -13,7 +13,7 @@ from pyoptsparse import Optimization
 from pyoptsparse.pyOpt_optimizer import Optimizers
 from pyoptsparse.testing import GRAD_BASED_OPTIMIZERS, OptTest
 
-ALL_OPTIMIZERS = sorted({e.name for e in Optimizers} - {"ParOpt", "NSGA2"})
+ALL_OPTIMIZERS = sorted({e.name for e in Optimizers} - {"ParOpt"})
 
 
 class TestSphere(OptTest):
