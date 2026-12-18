@@ -7,18 +7,21 @@ from typing import Any
 # External modules
 import numpy as np
 import numpy.typing as npt
-from sqlitedict import SqliteDict
 
 # Local modules
 from .pyOpt_error import pyOptSparseWarning
+from .pyOpt_sqlite import HistoryStore, readTable
 from .pyOpt_utils import EPS
 
 
 class History:
     def __init__(self, fileName, optProb=None, temp=False, flag="r"):
         """
-        This class is essentially a thin wrapper around a SqliteDict dictionary to facilitate
-        operations with pyOptSparse
+        This class is a thin wrapper around the SQLite database that stores the history
+        file, to facilitate operations with pyOptSparse. For the file format, see
+        :mod:`pyoptsparse.pyOpt_sqlite`. Files written by older versions of pyOptSparse
+        store pickles and have to be converted first with
+        ``python -m pyoptsparse.convert_history``.
 
         Parameters
         ----------
@@ -42,13 +45,13 @@ class History:
             # prevent old keys from "polluting" the new histrory
             if os.path.exists(fileName):
                 os.remove(fileName)
-            self.db = SqliteDict(fileName)
+            self.db = HistoryStore(fileName)
             self.optProb = optProb
         elif self.flag == "r":
             if os.path.exists(fileName):
-                # we cast the db to OrderedDict so we do not have to
-                # manually close the underlying db at the end
-                self.db = OrderedDict(SqliteDict(fileName))
+                # load everything into an OrderedDict, so the file is
+                # not kept open
+                self.db = OrderedDict(readTable(fileName))
             else:
                 raise FileNotFoundError(
                     f"The requested history file {fileName} to open in read-only mode does not exist."
@@ -106,8 +109,10 @@ class History:
         key : str
             The key to be added to the history file
         data
-            The data corresponding to the key. It can be anything as long as it is serializable
-            in `sqlitedict`.
+            The data corresponding to the key. It can be any value supported by
+            :func:`pyoptsparse.pyOpt_sqlite.encode`: ``None``, ``bool``, ``int``, ``float``,
+            ``complex``, ``str``, and lists, tuples and dicts of these, numpy arrays and
+            scalars, scipy sparse matrices, and pyOptSparse problem objects.
         """
         self.db[key] = data
         self.db.commit()

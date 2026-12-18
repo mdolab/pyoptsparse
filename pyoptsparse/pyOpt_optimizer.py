@@ -22,6 +22,7 @@ from .pyOpt_gradient import Gradient
 from .pyOpt_history import History
 from .pyOpt_optimization import Optimization
 from .pyOpt_solution import Solution
+from .pyOpt_sqlite import encode
 from .pyOpt_utils import EPS, IDATA, INFINITY, convertToCOO, convertToDense, extractRows, mapToCSC, scaleRows
 
 # isort: off
@@ -867,6 +868,12 @@ class Optimizer(BaseSolver):
         # we remove entries which can't be stored properly in the history file
         if "snSTOP function handle" in options.keys():
             options.pop("snSTOP function handle")
+        # other values the history file cannot store, such as callables or paths, are stored as strings
+        for key, value in options.items():
+            try:
+                encode(value)
+            except TypeError:
+                options[key] = str(value)
 
         from .__init__ import __version__  # importing the pyoptsparse version
 
