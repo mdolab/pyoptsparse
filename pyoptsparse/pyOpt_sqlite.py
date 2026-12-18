@@ -54,7 +54,6 @@ from collections.abc import Iterator, MutableMapping
 import json
 import math
 import os
-import pathlib
 import re
 import sqlite3
 import struct
@@ -63,6 +62,9 @@ from typing import Any
 # External modules
 import numpy as np
 from scipy import sparse
+
+# Local modules
+from .pyOpt_error import pyOptSparseWarning
 
 __all__ = [
     "HistoryStore",
@@ -90,6 +92,8 @@ _TAGS = frozenset(
     {"__float__", "__complex__", "__tuple__", "__dict__", "__ndarray__", "__objarray__", "__sparse__", "__object__"}
 )
 _SPARSE_FORMATS = frozenset({"csr", "csc", "coo", "bsr", "dia", "lil", "dok"})
+# scipy's index arrays are int32 up to this size; it also bounds what a crafted file can make the reader allocate
+_MAX_SPARSE_DIM = 2**31 - 1
 
 # Classes that may be stored with the __object__ tag. Populated lazily, since these
 # modules import this one.
@@ -154,9 +158,12 @@ def isCurrentFormat(value: Any) -> bool:
 class _Payload:
     """Collects the bytes of the arrays in a value while its header is built."""
 
-    def __init__(self):
+    def __init__(self, lenient: bool):
         self.chunks: list[bytes] = []
         self.size = 0
+        # store unsupported values as their str() instead of raising, and record their types
+        self.lenient = lenient
+        self.replaced: set[str] = set()
 
     def add(self, data: bytes) -> int:
         offset = self.size
@@ -170,9 +177,19 @@ def encode(obj: Any) -> bytes:
     Serialize ``obj`` to the format described in this module's docstring.
     Unsupported types raise ``TypeError``.
     """
-    payload = _Payload()
+    return _encode(obj, _Payload(lenient=False))
+
+
+def _encode(obj: Any, payload: _Payload) -> bytes:
     header = json.dumps(_toJSON(obj, payload), allow_nan=False, separators=(",", ":")).encode("utf-8")
     return b"".join([MAGIC, _U32.pack(len(header)), header, *payload.chunks])
+
+
+def _unsupported(obj: Any, p: _Payload, message: str) -> str:
+    if not p.lenient:
+        raise TypeError(message)
+    p.replaced.add(f"{type(obj).__module__}.{type(obj).__qualname__}")
+    return str(obj)
 
 
 def _toJSON(obj: Any, p: _Payload) -> Any:
@@ -189,7 +206,7 @@ def _toJSON(obj: Any, p: _Payload) -> Any:
         item = obj.item()
         # extended-precision types (longdouble on most platforms) have no Python equivalent
         if isinstance(item, np.generic):
-            raise TypeError(f"Cannot store numpy scalar of type {type(obj).__name__}")
+            return _unsupported(obj, p, f"Cannot store numpy scalar of type {type(obj).__name__}")
         return _toJSON(item, p)
     if isinstance(obj, list):
         return [_toJSON(item, p) for item in obj]
@@ -205,7 +222,10 @@ def _toJSON(obj: Any, p: _Payload) -> Any:
             return {
                 "__objarray__": {"shape": list(obj.shape), "items": [_toJSON(item, p) for item in obj.ravel(order="C")]}
             }
-        return {"__ndarray__": _arrayToJSON(obj, p)}
+        try:
+            return {"__ndarray__": _arrayToJSON(obj, p)}
+        except TypeError as e:
+            return _unsupported(obj, p, str(e))
     if sparse.issparse(obj):
         coo = obj.tocoo()
         return {
@@ -218,17 +238,17 @@ def _toJSON(obj: Any, p: _Payload) -> Any:
                 "data": _arrayToJSON(coo.data, p),
             }
         }
-    classes = _objectClasses()
-    name = type(obj).__name__
-    if classes.get(name) is type(obj):
-        state = obj.__getstate__()
-        if not isinstance(state, dict):
-            raise TypeError(f"Cannot store {name}: __getstate__ did not return a dict")
-        return {"__object__": {"class": name, "state": _toJSON(state, p)}}
+    for name, cls in _objectClasses().items():
+        # subclasses are stored as the pyOptSparse class they derive from
+        if isinstance(obj, cls):
+            state = obj.__getstate__()
+            if not isinstance(state, dict):
+                return _unsupported(obj, p, f"Cannot store {name}: __getstate__ did not return a dict")
+            return {"__object__": {"class": name, "state": _toJSON(state, p)}}
     if hasattr(obj, "__array__"):
         # array-likes such as JAX arrays are stored as numpy arrays
         return _toJSON(np.asarray(obj), p)
-    raise TypeError(f"Cannot store object of type {type(obj).__module__}.{type(obj).__qualname__}")
+    return _unsupported(obj, p, f"Cannot store object of type {type(obj).__module__}.{type(obj).__qualname__}")
 
 
 def _checkDtype(dtype: np.dtype) -> None:
@@ -268,7 +288,7 @@ def decode(blob: bytes, key: str | None = None, fileName: str | None = None) -> 
             raise ValueError("truncated header")
         header = json.loads(bytes(view[start:end]).decode("utf-8"))
         return _fromJSON(header, view[end:])
-    except (ValueError, TypeError, KeyError, IndexError, RecursionError, struct.error) as e:
+    except (ValueError, TypeError, KeyError, IndexError, RecursionError, MemoryError, struct.error) as e:
         where = f" for key '{key}'" if key is not None else ""
         raise ValueError(f"Corrupt history data{where}: {e}") from e
 
@@ -371,8 +391,8 @@ def _sparseFromJSON(val: Any, payload: memoryview) -> sparse.sparray | sparse.sp
     if fmt not in _SPARSE_FORMATS:
         raise ValueError(f"unknown sparse format {fmt!r}")
     shape = _shape(val["shape"])
-    if len(shape) != 2:
-        raise ValueError("sparse matrices must be 2D")
+    if len(shape) != 2 or max(shape) > _MAX_SPARSE_DIM:
+        raise ValueError(f"invalid sparse matrix shape {shape}")
     row, col, data = (_arrayFromJSON(val[k], payload) for k in ("row", "col", "data"))
     if row.ndim != 1 or row.shape != col.shape or row.shape != data.shape:
         raise ValueError("sparse matrix arrays do not match")
@@ -392,14 +412,16 @@ def _sparseFromJSON(val: Any, payload: memoryview) -> sparse.sparray | sparse.sp
 
 def readTable(filename: str, tablename: str = "unnamed") -> dict[str, Any]:
     """
-    Read a whole table into a dict, in insertion order, without changing the file.
-    A table that does not exist reads as an empty dict.
+    Read a whole table into a dict, in insertion order. A table that does not exist reads
+    as an empty dict.
     """
     if not isinstance(tablename, str) or not _TABLENAME_RE.fullmatch(tablename):
         raise ValueError(f"Invalid table name '{tablename}'")
     if not os.path.exists(filename):
         raise FileNotFoundError(filename)
-    conn = sqlite3.connect(f"{pathlib.Path(filename).resolve().as_uri()}?mode=ro", uri=True)
+    # Opened read-write like sqlitedict did, so SQLite can roll back a write left unfinished
+    # when a run was killed (a read-only connection cannot). Nothing else is written.
+    conn = sqlite3.connect(filename)
     try:
         _checkVersion(conn, filename)
         query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
@@ -432,6 +454,7 @@ class HistoryStore(MutableMapping):
             raise ValueError(f"Invalid table name '{tablename}'")
         self.filename = filename
         self.tablename = tablename
+        self._replaced: set[str] = set()
         self._db = sqlite3.connect(filename)
         try:
             # Same durability as sqlitedict, which pyOptSparse used before: commits are handed to
@@ -457,10 +480,17 @@ class HistoryStore(MutableMapping):
         return decode(row[0], key, self.filename)
 
     def __setitem__(self, key: str, value: Any) -> None:
-        try:
-            blob = encode(value)
-        except TypeError as e:
-            raise TypeError(f"Cannot store history key '{key}': {e}") from e
+        # values the format cannot store, such as a callable among optimizer options or an object
+        # a snSTOP function added, are stored as their str() rather than stopping the optimization
+        payload = _Payload(lenient=True)
+        blob = _encode(value, payload)
+        newTypes = payload.replaced - self._replaced
+        if newTypes:
+            self._replaced |= newTypes
+            pyOptSparseWarning(
+                f"History key '{key}' holds values of type {', '.join(sorted(newTypes))}, "
+                + "which the history file cannot store. They are stored as strings."
+            )
         # upsert keeps the original rowid, so iteration order is insertion order
         self._db.execute(
             f'INSERT INTO "{self.tablename}" (key, value) VALUES (?, ?) '

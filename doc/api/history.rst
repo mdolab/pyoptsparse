@@ -98,7 +98,8 @@ If you trust the file, convert it once:
 
     python -m pyoptsparse.convert_history old.hst new.hst
 
-The converter loads the pickles with a restricted unpickler that refuses any class pyOptSparse never stored, and it also converts the OpenMDAO 1.x recorder files that OptView used to read.
+The converter loads the pickles with a restricted unpickler that never imports or calls a class pyOptSparse did not store in history files, such as a ``pathlib.Path`` among the optimizer options; those values are written as strings with their name.
+It also converts the OpenMDAO 1.x recorder files that OptView used to read.
 Pass ``--skip-errors`` to leave out values it cannot convert instead of stopping.
 The same conversion is available from Python as :func:`pyoptsparse.convert_history.convertHistory`.
 

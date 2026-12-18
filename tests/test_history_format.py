@@ -32,6 +32,8 @@ from pyoptsparse.pyOpt_sqlite import (
     HistoryVersionError,
     LegacyHistoryError,
     HistoryStore,
+    _encode,
+    _Payload,
     decode,
     encode,
     readTable,
@@ -86,6 +88,11 @@ def make_stored_optProb():
 
 def roundtrip(obj):
     return decode(encode(obj))
+
+
+def encode_lenient(obj):
+    """What HistoryStore writes: unsupported values become strings. Returns the JSON header."""
+    return json.dumps(split(_encode(obj, _Payload(lenient=True)))[0])
 
 
 def split(blob):
@@ -246,6 +253,8 @@ class TestCodec(unittest.TestCase):
     def test_corrupt_data(self):
         good = encode({"x": np.arange(5.0)})
         header, payload = split(good)
+        emptyHeader, emptyPayload = split(encode(sparse.csr_matrix((2, 2))))
+        empty = emptyHeader["__sparse__"]
         arr = header["x"]["__ndarray__"]
         bad = [
             MAGIC,
@@ -263,6 +272,7 @@ class TestCodec(unittest.TestCase):
             join({"x": {"__object__": {"class": "Popen", "state": {}}}}),
             join({"x": {"__dict__": [[[1], 2]]}}),  # unhashable key
             join({"x": {"__objarray__": {"shape": [10**12], "items": []}}}),
+            join({"x": {"__sparse__": dict(empty, shape=[2**40, 1])}}, emptyPayload),  # would allocate 8 TiB
         ]
         for blob in bad:
             with self.subTest(blob=blob), self.assertRaises(ValueError):
@@ -292,6 +302,15 @@ class TestCodec(unittest.TestCase):
 class TestObjects(unittest.TestCase):
     def setUp(self):
         self.optProb = make_stored_optProb()
+
+    def test_subclass(self):
+        # stored as the pyOptSparse class it derives from
+        class MyOptimization(Optimization):
+            pass
+
+        optProb = make_stored_optProb()
+        optProb.__class__ = MyOptimization
+        self.assertIs(type(roundtrip(optProb)), Optimization)
 
     def test_optimization(self):
         out = roundtrip(self.optProb)
@@ -327,10 +346,21 @@ class TestHistoryStore(TempDirTestCase):
             self.assertEqual(list(db), ["b", "a"])
             assert_array_equal(db["a"], np.arange(3.0))
 
-    def test_error_names_the_key(self):
-        with HistoryStore(self.path("test.db")) as db:
-            with self.assertRaisesRegex(TypeError, "'bad'"):
-                db["bad"] = {1, 2}
+    def test_unsupported_values_stored_as_strings(self):
+        # e.g. an object a snSTOP function added to the iteration data; pickle used to store anything
+        class Note:
+            def __str__(self):
+                return "note"
+
+        fileName = self.path("test.db")
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            with HistoryStore(fileName) as db:
+                for i in range(3):
+                    db[str(i)] = {"note": Note(), "names": np.array(["a", "b"]), "x": 1.0}
+        # warned once, naming the types
+        self.assertEqual(stdout.getvalue().count("cannot store"), 1)
+        self.assertIn("Note", stdout.getvalue())
+        self.assertEqual(readTable(fileName)["2"], {"note": "note", "names": "['a' 'b']", "x": 1.0})
 
     def test_tables(self):
         fileName = self.path("test.db")
@@ -444,7 +474,8 @@ class TestRestrictedUnpickler(unittest.TestCase):
             "csr": sparse.csr_matrix(np.eye(2)),
         }
         # sqlitedict pickled with the highest protocol
-        out = _loads(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+        out, replaced = _loads(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+        self.assertEqual(replaced, set())
         assert_array_equal(out["x"], obj["x"])
         self.assertEqual(out["info"], obj["info"])
         self.assertEqual(out["c"], 1j)
@@ -453,7 +484,7 @@ class TestRestrictedUnpickler(unittest.TestCase):
         for key in ["coo", "csc", "csr"]:
             assert_array_equal(out[key].toarray(), np.eye(2))
 
-    def test_refused(self):
+    def test_placeholders(self):
         executed = []
 
         class Exploit:
@@ -462,16 +493,29 @@ class TestRestrictedUnpickler(unittest.TestCase):
 
         class EvalExploit:
             def __reduce__(self):
-                return (eval, ("1 + 1",))
+                return (eval, ("executed.append('pwned')",))
 
+        # nothing outside the allowlist is called; each stands in as a placeholder named after it
+        for payload, name in [
+            (Exploit(), "builtins.getattr"),
+            (EvalExploit(), "builtins.eval"),
+            ({"nested": [EvalExploit()]}, "builtins.eval"),
+            (pathlib.Path("uno.log"), "pathlib."),
+            (print, "builtins.print"),
+        ]:
+            with self.subTest(payload=payload):
+                out, replaced = _loads(pickle.dumps(payload))
+                self.assertTrue(any(r.startswith(name) for r in replaced), replaced)
+                self.assertIn(name, encode_lenient(out))
+        self.assertEqual(executed, [])
+
+    def test_huge_array(self):
         class HugeArray:
             def __reduce__(self):
                 return (np.ndarray, ((2**40,), "f8"))
 
-        for payload in [Exploit(), EvalExploit(), {"nested": [Exploit()]}, HugeArray()]:
-            with self.subTest(payload=payload), self.assertRaises(pickle.UnpicklingError):
-                _loads(pickle.dumps(payload))
-        self.assertEqual(executed, [])
+        with self.assertRaises(pickle.UnpicklingError):
+            _loads(pickle.dumps(HugeArray()))
 
     def test_crafted_sparse(self):
         csr = sparse.csr_matrix(np.eye(2))
@@ -536,13 +580,29 @@ class TestConverter(TempDirTestCase):
         self.assertIn("xvars", ov.var_data_all)
         self.assertIn("xvars", ov.bounds)
 
-    def test_refused_values(self):
-        class Exploit:
-            def __reduce__(self):
-                return (print, ("pwned",))
-
+    def test_unknown_classes(self):
+        # e.g. a pathlib.Path given as Uno's logger_stream: stored as a string, so History still opens the file
         oldFile = self.path("old.hst")
-        write_legacy(oldFile, {"0": {"x": 1}, "bad": Exploit(), "last": "0"})
+        shutil.copy(LEGACY_HIST, oldFile)
+        conn = sqlite3.connect(oldFile)
+        try:
+            # the fixture is trusted test data
+            metadata = pickle.loads(conn.execute("SELECT value FROM unnamed WHERE key = 'metadata'").fetchone()[0])
+            metadata["optOptions"]["logger_stream"] = pathlib.Path("uno.log")
+            conn.execute("UPDATE unnamed SET value = ? WHERE key = 'metadata'", (pickle.dumps(metadata),))
+            conn.commit()
+        finally:
+            conn.close()
+        newFile = self.path("new.hst")
+        with unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(convertHistory(oldFile, newFile), 0)
+        self.assertIn("Key 'metadata'", stderr.getvalue())
+        stored = History(newFile).getMetadata()["optOptions"]["logger_stream"]
+        self.assertTrue(stored.startswith("<pathlib.") and stored.endswith("Path>"), stored)
+
+    def test_corrupt_values(self):
+        oldFile = self.path("old.hst")
+        write_legacy(oldFile, {"0": {"x": 1}, "bad": b"\x80\x05not a pickle", "last": "0"})
         newFile = self.path("new.hst")
         with self.assertRaisesRegex(ValueError, "'bad'"):
             convertHistory(oldFile, newFile)
@@ -553,6 +613,20 @@ class TestConverter(TempDirTestCase):
         self.assertIn("Skipping key 'bad'", stderr.getvalue())
         with HistoryStore(newFile) as db:
             self.assertEqual(list(db), ["0", "last"])
+
+    def test_unfinished_write(self):
+        # a run killed during a write leaves a journal file; the file must still be readable
+        fileName = self.path("opt.hst")
+        with HistoryStore(fileName) as db:
+            db["0"] = {"x": np.arange(3.0)}
+        killed = self.path("killed.hst")
+        db = HistoryStore(fileName)
+        db["1"] = {"x": np.zeros(100000)}  # uncommitted, so the journal is still there
+        shutil.copy(fileName, killed)
+        shutil.copy(fileName + "-journal", killed + "-journal")
+        db.close()
+        self.assertEqual(list(readTable(killed)), ["0"])
+        convertHistory(killed, self.path("converted.hst"))
 
     def test_existing_output(self):
         newFile = self.path("new.hst")

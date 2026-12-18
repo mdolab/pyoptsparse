@@ -3,9 +3,10 @@ Convert a history file written by an older pyOptSparse to the current, pickle-fr
 
 Older versions stored history files with ``sqlitedict``, which pickles every value, as
 did the OpenMDAO 1.x recorder files OptView can read. Loading a pickle can run arbitrary
-code, so only convert files you trust. Values are still loaded through a restricted unpickler that
-refuses any class outside the small set pyOptSparse has stored in history files, and
-sparse matrices are checked before they are written.
+code, so only convert files you trust. Values are still loaded through a restricted unpickler
+that only loads the small set of classes pyOptSparse has stored in history files. Any other
+class or function is never imported or called: it is written to the new file as a string
+with its name. Sparse matrices are checked before they are written.
 
 Usage::
 
@@ -18,7 +19,6 @@ This is the only module in pyOptSparse that loads pickles.
 import argparse
 import io
 import os
-import pathlib
 import pickle
 import sqlite3
 import sys
@@ -52,10 +52,60 @@ def _reconstruct(subtype: Any, shape: Any, dtype: Any) -> np.ndarray:
     return np.ndarray.__new__(np.ndarray, (0,), dtype)
 
 
+class _PlaceholderMeta(type):
+    def __str__(cls) -> str:
+        return f"<{cls.dottedName}>"
+
+    __repr__ = __str__
+
+
+class _Placeholder(metaclass=_PlaceholderMeta):
+    """
+    Stands in for a class or function outside the allowlist, such as a ``pathlib.Path``
+    or a callable among the optimizer options. Nothing from the named module is imported
+    or called: building, calling or filling a placeholder does nothing, and it is
+    written to the new file as the string ``"<module.name>"``.
+    """
+
+    dottedName = ""
+
+    def __new__(cls, *args, **kwargs):
+        return object.__new__(cls)
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __call__(self, *args, **kwargs) -> "_Placeholder":
+        return self
+
+    def __setstate__(self, state: Any) -> None:
+        pass
+
+    def append(self, item: Any) -> None:
+        pass
+
+    def extend(self, items: Any) -> None:
+        pass
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        pass
+
+    def __str__(self) -> str:
+        return f"<{type(self).dottedName}>"
+
+    __repr__ = __str__
+
+
 class _RestrictedUnpickler(pickle.Unpickler):
     """
-    Unpickler limited to the classes pyOptSparse has stored in history files.
+    Unpickler limited to the classes pyOptSparse has stored in history files. Any other
+    class or function is replaced by a :class:`_Placeholder` and its name is recorded in
+    ``self.replaced``.
     """
+
+    def __init__(self, file: io.BytesIO):
+        super().__init__(file)
+        self.replaced: set[str] = set()
 
     _ALLOWED = {
         "builtins": {"complex"},
@@ -85,13 +135,17 @@ class _RestrictedUnpickler(pickle.Unpickler):
                 return _reconstruct
         if name in self._ALLOWED.get(module, ()):
             return super().find_class(module, name)
-        raise pickle.UnpicklingError(f"Refusing to load {module}.{name} from legacy history file")
+        dottedName = f"{module}.{name}"
+        self.replaced.add(dottedName)
+        return _PlaceholderMeta("_Placeholder", (_Placeholder,), {"dottedName": dottedName})
 
 
-def _loads(blob: bytes) -> Any:
-    obj = _RestrictedUnpickler(io.BytesIO(blob)).load()
+def _loads(blob: bytes) -> tuple[Any, set[str]]:
+    """Unpickle ``blob``; also return the names of the classes and functions replaced by placeholders."""
+    unpickler = _RestrictedUnpickler(io.BytesIO(blob))
+    obj = unpickler.load()
     _checkSparse(obj, set())
-    return obj
+    return obj, unpickler.replaced
 
 
 def _checkSparse(obj: Any, seen: set[int]) -> None:
@@ -150,7 +204,14 @@ def _convertRows(rows, out: HistoryStore, source: str, skipErrors: bool) -> int:
                 # already in the current format; decoding checks that it is valid
                 out[key] = decode(value, key)
             else:
-                out[key] = _loads(bytes(value))
+                obj, replaced = _loads(bytes(value))
+                if replaced:
+                    print(
+                        f"Key '{key}' in {source}: stored {', '.join(sorted(replaced))} as strings, "
+                        + "since they are not loaded from legacy files",
+                        file=sys.stderr,
+                    )
+                out[key] = obj
         except (pickle.UnpicklingError, ValueError, TypeError, EOFError, AttributeError, ImportError) as e:
             if not skipErrors:
                 raise ValueError(
@@ -167,7 +228,8 @@ def convertHistory(oldFile: str, newFile: str, skipErrors: bool = False) -> int:
     Convert a history file written by an older pyOptSparse to the current format.
 
     Only convert files you trust: the old format stores pickles. They are loaded with a
-    restricted unpickler that refuses classes pyOptSparse never stored.
+    restricted unpickler that never imports or calls a class pyOptSparse did not store in
+    history files; such values are written as strings with their name.
 
     Parameters
     ----------
@@ -192,7 +254,8 @@ def convertHistory(oldFile: str, newFile: str, skipErrors: bool = False) -> int:
 
     skipped = 0
     try:
-        conn = sqlite3.connect(f"{pathlib.Path(oldFile).resolve().as_uri()}?mode=ro", uri=True)
+        # opened read-write so SQLite can roll back a write left unfinished when a run was killed
+        conn = sqlite3.connect(oldFile)
         try:
             tables = _keyValueTables(conn)
             if not tables:
