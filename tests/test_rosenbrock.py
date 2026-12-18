@@ -7,10 +7,10 @@ import unittest
 # External modules
 import numpy as np
 from parameterized import parameterized
-from sqlitedict import SqliteDict
 
 # First party modules
 from pyoptsparse import History, Optimization
+from pyoptsparse.pyOpt_sqlite import HistoryStore
 from pyoptsparse.testing import OptTest
 
 
@@ -124,7 +124,7 @@ class TestRosenbrock(OptTest):
         self.optimize(storeHistory=histName, hotStart=False)
 
         # Load the history dictionary
-        hist = SqliteDict(histName)
+        hist = HistoryStore(histName)
 
         # Delete the last two keys in the dictionary
         lastKey = hist["last"]

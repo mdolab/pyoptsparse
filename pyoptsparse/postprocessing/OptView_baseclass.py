@@ -6,15 +6,12 @@ John Jasa 2015-2019
 
 """
 
-# Standard Python modules
-import shelve
-
 # External modules
 import numpy as np
-from sqlitedict import SqliteDict
 
 # Local modules
 from ..pyOpt_error import pyOptSparseWarning
+from ..pyOpt_sqlite import readTable
 
 
 class OVBaseClass:
@@ -52,21 +49,16 @@ class OVBaseClass:
                 histIndex = "_" + chr(histIndex + ord("A"))
             self.histIndex = histIndex
 
-            try:  # This is the classic method of storing history files
-                db = shelve.open(histFileName, "r")
+            # If the db has the 'iterations' tag, it's an OpenMDAO db.
+            # Tables are read whole, which raises LegacyHistoryError for files
+            # in the old pickle format.
+            db = readTable(histFileName, "iterations")
+            OpenMDAO = True
+
+            # If it has no 'iterations' tag, it's a pyOptSparse db.
+            if len(db) == 0:
                 OpenMDAO = False
-            except Exception:  # Bare except because error is not in standard Python.
-                # If the db has the 'iterations' tag, it's an OpenMDAO db.
-                db = SqliteDict(histFileName, "iterations")
-                OpenMDAO = True
-
-                # Need to do this since in py3 db.keys() is a generator object
-                keys = [i for i in db.keys()]
-
-                # If it has no 'iterations' tag, it's a pyOptSparse db.
-                if keys == []:
-                    OpenMDAO = False
-                    db = SqliteDict(histFileName)
+                db = readTable(histFileName)
 
             # Specific instructions for OpenMDAO databases
             if OpenMDAO:
@@ -84,7 +76,7 @@ class OVBaseClass:
                 # Get the keys of the database where derivatives were evaluated.
                 # These correspond to major iterations, while no derivative
                 # info is calculated for gradient-free linesearches.
-                deriv_keys = SqliteDict(histFileName, "derivs").keys()
+                deriv_keys = readTable(histFileName, "derivs").keys()
                 self.deriv_keys = [int(key.split("|")[-1]) for key in deriv_keys]
 
                 # Save information from the history file for the funcs.
@@ -99,7 +91,7 @@ class OVBaseClass:
                 # Add labels to OpenMDAO variables.
                 # Corresponds to constraints, design variables, and objective.
                 try:
-                    db = SqliteDict(histFileName, "metadata")
+                    db = readTable(histFileName, "metadata")
                     self.SaveOpenMDAOData(db)
 
                 except KeyError:  # Skip metadata info if not included in OpenMDAO hist file
