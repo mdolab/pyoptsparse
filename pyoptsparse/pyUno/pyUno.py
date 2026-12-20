@@ -100,6 +100,8 @@ class Uno(Optimizer):
             3: "Evaluation Error",
             4: "Algorithmic Error",
             5: "User Termination",
+            6: "User Interruption",
+            7: "Stagnation",
         }
         return informs
 
