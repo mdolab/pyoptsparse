@@ -21,7 +21,7 @@ from ..pyOpt_utils import ICOL, INFINITY, IROW, convertToCOO, extractRows, impor
 unopy = import_module("unopy")
 
 
-_UNOPY_MIN_VERSION = "0.4.17"
+_UNOPY_MIN_VERSION = "0.5.0"
 
 
 class _UserTerminationError(Exception):
@@ -258,9 +258,9 @@ class Uno(Optimizer):
             col_indices = jac["coo"][ICOL].copy().astype("int_")
             nnz = len(row_indices)
 
-            # Define the four callback functions that Uno needs.
-            # unopy now provides x and output arrays as numpy arrays directly.
-            def _objective(x):
+            # Define the four callback functions that Uno needs. unopy passes an evaluation context as the last
+            # argument, which we do not use since _masterFunc does its own caching.
+            def _objective(x, context):
                 fobj, fail = self._masterFunc(x, ["fobj"])
                 if fail == 1:
                     raise ValueError("Objective evaluation failed.")
@@ -269,7 +269,7 @@ class Uno(Optimizer):
                     raise _UserTerminationError("User requested termination.")
                 return fobj
 
-            def _constraints(x, con_val):
+            def _constraints(x, con_val, context):
                 fcon, fail = self._masterFunc(x, ["fcon"])
                 if fail == 1:
                     raise ValueError("Constraint evaluation failed.")
@@ -278,7 +278,7 @@ class Uno(Optimizer):
                     raise _UserTerminationError("User requested termination.")
                 con_val[:] = fcon
 
-            def _objective_gradient(x, grad):
+            def _objective_gradient(x, grad, context):
                 gobj, fail = self._masterFunc(x, ["gobj"])
                 if fail == 1:
                     raise ValueError("Objective gradient evaluation failed.")
@@ -287,7 +287,7 @@ class Uno(Optimizer):
                     raise _UserTerminationError("User requested termination.")
                 grad[:] = gobj
 
-            def _jacobian(x, jac_val):
+            def _jacobian(x, jac_val, context):
                 gcon_vals, fail = self._masterFunc(x, ["gcon"])
                 if fail == 1:
                     raise ValueError("Constraint gradient evaluation failed.")
@@ -357,7 +357,6 @@ class Uno(Optimizer):
                 len(xs),
                 blx,
                 bux,
-                unopy.ZERO_BASED_INDEXING,
             )
 
             model.set_objective(unopy.MINIMIZE, _objective, _objective_gradient)
