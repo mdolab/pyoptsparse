@@ -1,5 +1,6 @@
 # Standard Python modules
 import os
+import re
 import sys
 
 # External modules
@@ -22,6 +23,12 @@ project = "pyOptSparse"
 # version_file (resolved relative to this file's directory) is written into the checkout so
 # that optionstable can import pyoptsparse from the source tree (RTD does not install the package)
 version = get_version(root="..", relative_to=__file__, version_file="../pyoptsparse/_version.py")
+
+# Minimum unopy version, read from the wrapper source without importing it so that the docs stay in sync.
+# Available in the rst files as the |unopy_min_version| substitution.
+_uno_source = open(os.path.join(os.path.dirname(__file__), "../pyoptsparse/pyUno/pyUno.py")).read()
+unopy_min_version = re.search(r'^_UNOPY_MIN_VERSION = "(.+)"$', _uno_source, re.MULTILINE).group(1)
+rst_epilog = f".. |unopy_min_version| replace:: {unopy_min_version}"
 
 # -- General configuration ---------------------------------------------------
 
