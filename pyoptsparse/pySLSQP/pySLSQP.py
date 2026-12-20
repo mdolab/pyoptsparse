@@ -225,11 +225,17 @@ class SLSQP(Optimizer):
 
             # Run SLSQP
             t0 = time.time()
-            # fmt: off
-            slsqp.slsqp(m, meq, la, n, xs, blx, bux, ff, gg, df, dg, acc, maxit,
-                        iprint, iout, ifile, mode, w, lw, jw, ljw, nfunc,
-                        ngrad, slfunc, slgrad)
-            # fmt: on
+            try:
+                # fmt: off
+                slsqp.slsqp(m, meq, la, n, xs, blx, bux, ff, gg, df, dg, acc, maxit,
+                            iprint, iout, ifile, mode, w, lw, jw, ljw, nfunc,
+                            ngrad, slfunc, slgrad)
+                # fmt: on
+            finally:
+                # Close the print file even if a callback raises, otherwise the handle leaks and
+                # (on Windows) the file stays locked for the rest of the process.
+                if iprint > 0:
+                    slsqp.closeunit(iout)
             optTime = time.time() - t0
 
             # Clip final result to user bounds (this occurs during the optimization as well
@@ -249,9 +255,6 @@ class SLSQP(Optimizer):
                 self.metadata["optTime"] = optTime
                 self.hist.writeData("metadata", self.metadata)
                 self.hist.close()
-
-            if iprint > 0:
-                slsqp.closeunit(self.getOption("IOUT"))
 
             # Broadcast a -1 to indcate SLSQP has finished
             self.optProb.comm.bcast(-1, root=0)
