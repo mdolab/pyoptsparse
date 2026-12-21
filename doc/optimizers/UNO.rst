@@ -9,6 +9,15 @@ Installation
 ------------
 
 Uno and its Python interface must be installed via the unopy package `unopy <https://pypi.org/project/unopy/>`_.
+This version of pyOptSparse requires unopy |unopy_min_version| or later, for example
+
+.. code-block:: bash
+
+   pip install unopy
+
+.. note::
+   unopy 0.5.0 changed its Python API.
+   pyOptSparse 2.17.3 and earlier are only compatible with ``unopy<0.5``.
 
 Options
 -------
