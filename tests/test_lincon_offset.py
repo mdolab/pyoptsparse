@@ -69,6 +69,10 @@ def options(optName, tag):
         }
     if optName == "IPOPT":
         return {"print_level": 0, "output_file": f"lincon_offset_{tag}_IPOPT.out"}
+    if optName == "SLSQP":
+        # Avoid the default SLSQP.out, which other tests may leave open (e.g. test_lincon_error raises
+        # inside the SLSQP callback); on Windows an open file cannot be removed when SLSQP starts.
+        return {"IFILE": f"lincon_offset_{tag}_SLSQP.out"}
     return {}
 
 
