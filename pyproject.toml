@@ -10,7 +10,6 @@ license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = [
     "packaging",
-    "sqlitedict>=1.6",
     "numpy>=1.25",
     "scipy>=1.11",
     "mdolab-baseclasses>=1.3.1",
@@ -55,3 +54,4 @@ Homepage = "https://github.com/mdolab/pyoptsparse"
 [project.scripts]
 optview = "pyoptsparse.postprocessing.OptView:main"
 optview_dash = "pyoptsparse.postprocessing.OptView_dash:main"
+pyoptsparse_convert_history = "pyoptsparse.convert_history:main"
