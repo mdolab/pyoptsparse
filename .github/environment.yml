@@ -3,7 +3,8 @@ dependencies:
   - python >=3.9
   - numpy >=2.0
   - swig
-  - meson >=1.3.2
+  # meson 1.13 passes clang-only -Werror=... flags to flang, which rejects them (mesonbuild/meson#14741)
+  - meson >=1.3.2,<1.13
   - meson-python
   - c-compiler
   - cxx-compiler

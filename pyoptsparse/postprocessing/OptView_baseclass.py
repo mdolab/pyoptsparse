@@ -6,9 +6,6 @@ John Jasa 2015-2019
 
 """
 
-# Standard Python modules
-import shelve
-
 # External modules
 import numpy as np
 from sqlitedict import SqliteDict
@@ -52,21 +49,17 @@ class OVBaseClass:
                 histIndex = "_" + chr(histIndex + ord("A"))
             self.histIndex = histIndex
 
-            try:  # This is the classic method of storing history files
-                db = shelve.open(histFileName, "r")
+            # If the db has the 'iterations' tag, it's an OpenMDAO db.
+            db = SqliteDict(histFileName, "iterations")
+            OpenMDAO = True
+
+            # Need to do this since in py3 db.keys() is a generator object
+            keys = [i for i in db.keys()]
+
+            # If it has no 'iterations' tag, it's a pyOptSparse db.
+            if keys == []:
                 OpenMDAO = False
-            except Exception:  # Bare except because error is not in standard Python.
-                # If the db has the 'iterations' tag, it's an OpenMDAO db.
-                db = SqliteDict(histFileName, "iterations")
-                OpenMDAO = True
-
-                # Need to do this since in py3 db.keys() is a generator object
-                keys = [i for i in db.keys()]
-
-                # If it has no 'iterations' tag, it's a pyOptSparse db.
-                if keys == []:
-                    OpenMDAO = False
-                    db = SqliteDict(histFileName)
+                db = SqliteDict(histFileName)
 
             # Specific instructions for OpenMDAO databases
             if OpenMDAO:
