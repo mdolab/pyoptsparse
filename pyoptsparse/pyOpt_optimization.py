@@ -1295,6 +1295,9 @@ class Optimization:
         if fact is None:
             fact = self.fact
 
+        # Do not modify the caller's array, e.g. SNOPT returns its multipliers in restartDict
+        fcon_in = fcon_in.copy()
+
         # Unscale the nonlinear constraints
         if not natural:
             if self.nCon > 0:
