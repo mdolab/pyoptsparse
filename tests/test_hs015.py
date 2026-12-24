@@ -85,7 +85,7 @@ class TestHS15(OptTest):
         fail = False
         return funcsSens, fail
 
-    def setup_optProb(self):
+    def setup_optProb(self, conScale=1.0):
         # Optimization Object
         self.optProb = Optimization("HS15 Constraint Problem", self.objfunc)
 
@@ -98,7 +98,7 @@ class TestHS15(OptTest):
         # Constraints
         lower = [1.0, 0.0]
         upper = [None, None]
-        self.optProb.addConGroup("con", 2, lower=lower, upper=upper)
+        self.optProb.addConGroup("con", 2, lower=lower, upper=upper, scale=conScale)
 
         # Objective
         self.optProb.addObj("obj")
@@ -250,7 +250,9 @@ class TestHS15(OptTest):
 
     def test_snopt_hotstart(self):
         self.optName = "SNOPT"
-        self.setup_optProb()
+        # Non-unit scaling so that the optimizer-space and user-space multipliers differ
+        conScale = 10.0
+        self.setup_optProb(conScale=conScale)
         sol, restartDict = self.optimize(optOptions={"Return work arrays": True})
         # Check Solution
         self.assert_solution_allclose(sol, 1e-12)
@@ -258,9 +260,11 @@ class TestHS15(OptTest):
         self.assert_inform_equal(sol)
         # Check restartDict
         self.assertEqual({"cw", "iw", "rw", "xs", "hs", "pi"}, set(restartDict.keys()))
+        # The multipliers must be left in optimizer space for the restart
+        assert_allclose(restartDict["pi"] * conScale, sol.lambdaStar["con"])
 
         # Now optimize again, but using the hotstart
-        self.setup_optProb()
+        self.setup_optProb(conScale=conScale)
         self.nf = 0
         self.ng = 0
         opt = OPT(self.optName, options={"Start": "Hot", "Verify level": -1})
