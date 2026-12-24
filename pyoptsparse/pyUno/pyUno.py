@@ -21,13 +21,7 @@ from ..pyOpt_utils import ICOL, INFINITY, IROW, convertToCOO, extractRows, impor
 unopy = import_module("unopy")
 
 
-_UNOPY_MIN_VERSION = "0.4.7"
-
-
-class _UserTerminationError(Exception):
-    """Raised an Uno callback function returns 2."""
-
-    pass
+_UNOPY_MIN_VERSION = "0.5.0"
 
 
 class Uno(Optimizer):
@@ -80,15 +74,11 @@ class Uno(Optimizer):
         self.jacType = "coo"
 
         # Options handled outside of unopy's set_option interface.
-        # 'preset' is applied via solver.set_preset() rather than set_option().
-        self.pythonOptions = {"preset", "logger_stream", "save_major_iteration_variables"}
+        self.pythonOptions = {"logger_stream", "save_major_iteration_variables"}
 
         # Save the result object from the optimize call separately from the
         # pyoptsparse Solution object, in case the user wants more detail.
         self.result = None
-
-        # Flag to track user-requested termination
-        self._userRequestedTermination = False
 
         # Reference to logger file, if opened by this optimizer
         self._logger_file_stream = None
@@ -110,6 +100,8 @@ class Uno(Optimizer):
             3: "Evaluation Error",
             4: "Algorithmic Error",
             5: "User Termination",
+            6: "User Interruption",
+            7: "Stagnation",
         }
         return informs
 
@@ -124,16 +116,12 @@ class Uno(Optimizer):
             Default options with type and default value pairs.
         """
         defOpts = {
-            # Special options handled differently by Uno
-            "preset": [str, "filtersqp"],
-            "logger_stream": [(TextIO, str, pathlib.Path), None],
-            "save_major_iteration_variables": [list, []],
+            "preset": [str, "auto"],
             # Termination Options
             "primal_tolerance": [float, 1e-8],
             "dual_tolerance": [float, 1e-8],
-            "loose_primal_tolerance": [float, 1e-6],
-            "loose_dual_tolerance": [float, 1e-6],
-            "loose_tolerance_iteration_threshold": [int, 15],
+            "acceptable_tolerance": [float, 1e-6],
+            "acceptable_iteration_threshold": [int, 15],
             "max_iterations": [int, 2000],
             "time_limit": [float, float("inf")],
             "unbounded_objective_threshold": [float, -1e20],
@@ -149,6 +137,9 @@ class Uno(Optimizer):
             "protected_actual_reduction_macheps_coefficient": [float, 10.0],
             "hessian_model": [str, "LBFGS"],
             "quasi_newton_memory_size": [int, 20],
+            # Special options handled by the Python wrapper
+            "logger_stream": [(TextIO, str, pathlib.Path), None],
+            "save_major_iteration_variables": [list, []],
         }
         return defOpts
 
@@ -214,7 +205,6 @@ class Uno(Optimizer):
         self.storeSens = storeSens
 
         self._logger_file_stream = None
-        self._userRequestedTermination = False
 
         if len(optProb.constraints) == 0:
             self.unconstrained = True
@@ -260,42 +250,39 @@ class Uno(Optimizer):
             col_indices = jac["coo"][ICOL].copy().astype("int_")
             nnz = len(row_indices)
 
-            # Define the four callback functions that Uno needs.
-            # unopy now provides x and output arrays as numpy arrays directly.
-            def _objective(x):
+            # Define the four callback functions that Uno needs. unopy passes an evaluation context as the last
+            # argument, which we do not use since _masterFunc does its own caching. A ValueError is treated by
+            # unopy as a recoverable evaluation error, while unopy.UserTermination stops Uno immediately.
+            def _objective(x, context):
                 fobj, fail = self._masterFunc(x, ["fobj"])
                 if fail == 1:
                     raise ValueError("Objective evaluation failed.")
                 elif fail == 2:
-                    self._userRequestedTermination = True
-                    raise _UserTerminationError("User requested termination.")
+                    raise unopy.UserTermination("User requested termination.")
                 return fobj
 
-            def _constraints(x, con_val):
+            def _constraints(x, con_val, context):
                 fcon, fail = self._masterFunc(x, ["fcon"])
                 if fail == 1:
                     raise ValueError("Constraint evaluation failed.")
                 elif fail == 2:
-                    self._userRequestedTermination = True
-                    raise _UserTerminationError("User requested termination.")
+                    raise unopy.UserTermination("User requested termination.")
                 con_val[:] = fcon
 
-            def _objective_gradient(x, grad):
+            def _objective_gradient(x, grad, context):
                 gobj, fail = self._masterFunc(x, ["gobj"])
                 if fail == 1:
                     raise ValueError("Objective gradient evaluation failed.")
                 elif fail == 2:
-                    self._userRequestedTermination = True
-                    raise _UserTerminationError("User requested termination.")
+                    raise unopy.UserTermination("User requested termination.")
                 grad[:] = gobj
 
-            def _jacobian(x, jac_val):
+            def _jacobian(x, jac_val, context):
                 gcon_vals, fail = self._masterFunc(x, ["gcon"])
                 if fail == 1:
                     raise ValueError("Constraint gradient evaluation failed.")
                 elif fail == 2:
-                    self._userRequestedTermination = True
-                    raise _UserTerminationError("User requested termination.")
+                    raise unopy.UserTermination("User requested termination.")
                 jac_val[:] = gcon_vals
 
             # Major-iteration callback: fired once per accepted iterate by Uno's outer loop,
@@ -359,7 +346,6 @@ class Uno(Optimizer):
                 len(xs),
                 blx,
                 bux,
-                unopy.ZERO_BASED_INDEXING,
             )
 
             model.set_objective(unopy.MINIMIZE, _objective, _objective_gradient)
@@ -383,10 +369,6 @@ class Uno(Optimizer):
                 self._set_uno_options(solver)
                 solver.set_notify_acceptable_iterate_callback(_notifyAcceptableIterate)
                 self.result = solver.optimize(model)
-            except _UserTerminationError:
-                # User requested termination during optimization
-                # Create a result object indicating user termination
-                pass
             finally:
                 if self._logger_file_stream:
                     self._logger_file_stream.close()
@@ -400,23 +382,13 @@ class Uno(Optimizer):
                 self.hist.close()
 
             # Map Uno optimization status to pyoptsparse inform code
-            if self._userRequestedTermination:
-                # User requested termination
-                inform_code = 5
-            else:
-                inform_code = self.result.optimization_status.value
+            inform_code = self.result.optimization_status.value
             sol_inform = SolutionInform.from_informs(self.informs, inform_code)
 
             # Extract only the original variables (some presets may add additional variables)
-            if self.result is not None:
-                x_sol = self.result.primal_solution[: len(xs)]
-                multipliers = self.result.constraint_dual_solution
-                obj_val = self.result.solution_objective
-            else:
-                # No result available due to user termination
-                x_sol = xs.copy()
-                multipliers = None
-                obj_val = np.nan
+            x_sol = self.result.primal_solution[: len(xs)]
+            multipliers = self.result.constraint_dual_solution
+            obj_val = self.result.solution_objective
 
             # Create the optimization solution
             sol = self._createSolution(optTime, sol_inform, obj_val, x_sol, multipliers=multipliers)
@@ -441,8 +413,6 @@ class Uno(Optimizer):
         solver : unopy.UnoSolver
             The Uno solver instance to configure.
         """
-        solver.set_preset(self.getOption("preset"))
-
         logger_stream = self.getOption("logger_stream")
         if logger_stream is not None:
             if isinstance(logger_stream, (str, pathlib.Path)):
