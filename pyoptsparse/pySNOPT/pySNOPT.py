@@ -4,6 +4,7 @@ work with sparse optimization problems.
 """
 
 # Standard Python modules
+import copy
 import datetime
 import os
 import re
@@ -423,6 +424,8 @@ class SNOPT(Optimizer):
             iExit = 0
             # set the work arrays
             if restartDict is not None:
+                # SNOPT modifies these arrays in place, so copy them to leave the user's restartDict unchanged
+                restartDict = copy.deepcopy(restartDict)
                 rw = restartDict["rw"]
                 iw = restartDict["iw"]
                 cw = restartDict["cw"]
