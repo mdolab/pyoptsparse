@@ -331,6 +331,8 @@ class SNOPT(Optimizer):
                 indices, blc, buc, fact = self.optProb.getOrdering(["ne", "ni", "le", "li"], oneSided=oneSided)
                 jac = extractRows(jac, indices)  # Does reordering
                 scaleRows(jac, fact)  # Perform logical scaling
+                # SNOPT's multipliers cover all rows in this ordering, not just the nonlinear rows in jacIndices
+                rowIndices, rowFact = indices, fact
 
                 # SNOPT evaluates linear rows internally as jac @ x_opt, which equals the scaled
                 # user constraint value minus the constant jac @ xOffset_opt. Shift the linear-row
@@ -348,6 +350,7 @@ class SNOPT(Optimizer):
             else:
                 blc = [-INFINITY]
                 buc = [INFINITY]
+                rowIndices, rowFact = None, None
 
             if self._snopt_jac_map_csr_to_csc is None:
                 self._snopt_jac_map_csr_to_csc = mapToCSC(jac)
@@ -522,7 +525,15 @@ class SNOPT(Optimizer):
                 # SNOPT obj value is buggy and returned as 0, its thus overwritten with the solution objective value
                 obj = np.array([obj.value * obj.scale for obj in self.optProb.objectives.values()])
 
-            sol = self._createSolution(optTime, sol_inform, obj, xs[:nvar], multipliers=pi)
+            sol = self._createSolution(
+                optTime,
+                sol_inform,
+                obj,
+                xs[:nvar],
+                multipliers=pi,
+                multiplierIndices=rowIndices,
+                multiplierFact=rowFact,
+            )
             restartDict = {
                 "cw": cw,
                 "iw": iw,

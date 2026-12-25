@@ -7,6 +7,7 @@ import unittest
 # External modules
 import numpy as np
 from numpy.testing import assert_allclose
+from parameterized import parameterized
 
 # First party modules
 from pyoptsparse import SNOPT, Optimization
@@ -83,6 +84,8 @@ class TestSNOPTBug(unittest.TestCase):
         tol = 1e-6
         assert_allclose(sol.xStar["x"], 7.166667, atol=tol, rtol=tol)
         assert_allclose(sol.xStar["y"], -7.833333, atol=tol, rtol=tol)
+        # grad f = (0.5, -0.5) = lambda * grad(-x + y)
+        assert_allclose(sol.lambdaStar["con"], -0.5, atol=tol, rtol=tol)
 
     def test_opt_bug1(self):
         # Due to a new feature, there is a TypeError when you optimize a model without a constraint.
@@ -163,25 +166,39 @@ class TestSNOPTBug(unittest.TestCase):
         assert_allclose(sol.xStar["x"], 7.166667, atol=tol, rtol=tol)
         assert_allclose(sol.xStar["y"], -7.833333, atol=tol, rtol=tol)
 
-    def test_opt_all_linear_inequality_before_equality(self):
-        # For an all-linear problem SNOPT makes its first row a dummy nonlinear constraint evaluated via the callback.
-        # That row is the first in the ["ne", "ni", "le", "li"] ordering (the equality), not the first added (the
-        # inequality). Pairing the inequality value with the equality bounds enforces x = 0 and drops x = y, giving
-        # (0, -4) instead of the true optimum (0, 0).
+    @parameterized.expand(
+        [
+            ("unscaled", 1.0, 0.0, (1.0, 1.0), 1.0),
+            ("dv_scale", 5.0, 0.0, (1.0, 1.0), 1.0),
+            ("dv_offset", 1.0, 3.0, (1.0, 1.0), 1.0),
+            ("con_scale", 1.0, 0.0, (10.0, 0.1), 1.0),
+            ("obj_scale", 1.0, 0.0, (1.0, 1.0), 0.01),
+            ("combined", 5.0, 3.0, (10.0, 0.1), 0.01),
+        ]
+    )
+    def test_opt_all_linear_inequality_before_equality(self, _name, dvScale, dvOffset, conScale, objScale):
+        # SNOPT orders its rows ["ne", "ni", "le", "li"], so the equality comes before the inequality added first.
+        # Mixing up the two orderings once paired the inequality value with the equality bounds, enforcing x = 0 and
+        # dropping x = y, giving (0, -4) instead of the true optimum (0, 0). The solution and multipliers are in user
+        # space, so they must not change with the scales and offset.
         optProb = Optimization("Paraboloid", objfunc)
 
         # Design Variables
-        optProb.addVarGroup("x", 1, varType="c", lower=-50.0, upper=50.0, value=0.0)
-        optProb.addVarGroup("y", 1, varType="c", lower=-50.0, upper=50.0, value=0.0)
+        optProb.addVarGroup("x", 1, varType="c", lower=-50.0, upper=50.0, value=0.0, scale=dvScale, offset=dvOffset)
+        optProb.addVarGroup("y", 1, varType="c", lower=-50.0, upper=50.0, value=0.0, scale=dvScale, offset=dvOffset)
 
         # Objective
-        optProb.addObj("obj")
+        optProb.addObj("obj", scale=objScale)
 
         # Inequality x >= 0 added before equality x - y = 0
-        optProb.addConGroup("ineq", 1, lower=0.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0]])})
-        optProb.addConGroup("eq", 1, lower=0.0, upper=0.0, wrt=["x", "y"], linear=True, jac={"x": 1.0, "y": -1.0})
+        optProb.addConGroup(
+            "ineq", 1, lower=0.0, wrt=["x"], linear=True, jac={"x": np.array([[1.0]])}, scale=conScale[0]
+        )
+        optProb.addConGroup(
+            "eq", 1, lower=0.0, upper=0.0, wrt=["x", "y"], linear=True, jac={"x": 1.0, "y": -1.0}, scale=conScale[1]
+        )
 
-        test_name = "bugfix_SNOPT_all_linear_inequality_before_equality"
+        test_name = f"bugfix_SNOPT_all_linear_inequality_before_equality_{_name}"
         optOptions = {
             "Major feasibility tolerance": 1e-8,
             "Major optimality tolerance": 1e-8,
@@ -201,6 +218,10 @@ class TestSNOPTBug(unittest.TestCase):
         assert_allclose(sol.xStar["x"], 0.0, atol=tol, rtol=tol)
         assert_allclose(sol.xStar["y"], 0.0, atol=tol, rtol=tol)
         assert_allclose(sol.fStar, 22.0, atol=tol, rtol=tol)
+        # grad f = (-6, 8) = lambda_ineq * (1, 0) + lambda_eq * (1, -1); also checks the multipliers are mapped back
+        # from the optimizer ordering (eq first) to the natural ordering (ineq first)
+        assert_allclose(sol.lambdaStar["ineq"], 2.0, atol=tol, rtol=tol)
+        assert_allclose(sol.lambdaStar["eq"], -8.0, atol=tol, rtol=tol)
 
 
 if __name__ == "__main__":

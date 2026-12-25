@@ -807,10 +807,15 @@ class Optimizer(BaseSolver):
 
         return np.real(np.squeeze(ff))
 
-    def _createSolution(self, optTime, solInform, obj, xopt, multipliers=None) -> Solution:
+    def _createSolution(
+        self, optTime, solInform, obj, xopt, multipliers=None, multiplierIndices=None, multiplierFact=None
+    ) -> Solution:
         """
         Generic routine to create the solution after an optimizer
         finishes.
+
+        ``multiplierIndices`` and ``multiplierFact`` give the natural constraint index and sign factor of each entry of
+        ``multipliers``; they default to ``jacIndices`` and ``fact`` (see ``processContoDict``).
         """
         fStar = self.optProb._mapObjtoUser(obj)
         # optionally convert to dict for multi-objective problems
@@ -820,7 +825,9 @@ class Optimizer(BaseSolver):
         xStar = self.optProb.processXtoDict(xuser)
 
         if multipliers is not None:
-            multipliers = self.optProb.processContoDict(multipliers, scaled=True, multipliers=True)
+            multipliers = self.optProb.processContoDict(
+                multipliers, scaled=True, multipliers=True, indices=multiplierIndices, fact=multiplierFact
+            )
 
             # objective scaling
             if len(self.optProb.objectives.keys()) == 1:  # we assume there is only one objective
