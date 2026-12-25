@@ -1,13 +1,14 @@
 """Test solution of problem HS15 from the Hock & Schittkowski collection"""
 
 # Standard Python modules
+import copy
 import os
 import unittest
 
 # External modules
 from baseclasses.utils import readPickle, writePickle
 import numpy as np
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 from parameterized import parameterized
 
 # First party modules
@@ -268,12 +269,16 @@ class TestHS15(OptTest):
         self.nf = 0
         self.ng = 0
         opt = OPT(self.optName, options={"Start": "Hot", "Verify level": -1})
+        restartDictRef = copy.deepcopy(restartDict)
         sol = opt(self.optProb, sens=self.sens, restartDict=restartDict)
         # Check Solution
         self.assert_solution_allclose(sol, 1e-12)
         # Should only take one major iteration
         self.assertEqual(self.nf, 1)
         self.assertEqual(self.ng, 1)
+        # The restart must not modify the arrays supplied by the user
+        for key, ref in restartDictRef.items():
+            assert_array_equal(restartDict[key], ref, err_msg=key)
 
     @staticmethod
     def my_snstop(iterDict):
