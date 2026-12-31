@@ -141,12 +141,12 @@ class Display(OVBaseClass):
         upper = list(upper)
 
         a.margins(None, 0.02)
-        a.set_prop_cycle("color", color)
+        a.set_prop_cycle("color", [color])
         for lower_bound in lower:
             if lower_bound is not None and abs(lower_bound) < 1e18:
                 a.plot([0, self.num_iter - 1], [lower_bound, lower_bound], "--", linewidth=2, clip_on=False)
 
-        a.set_prop_cycle("color", color)
+        a.set_prop_cycle("color", [color])
         for upper_bound in upper:
             if upper_bound is not None and abs(upper_bound) < 1e18:
                 a.plot(
@@ -168,7 +168,7 @@ class Display(OVBaseClass):
         try:
             array_size = len(dat[val][0])
             if self.var_minmax.get():
-                a.set_prop_cycle("color", color)
+                a.set_prop_cycle("color", [color])
                 minmax_list = []
                 for minmax in dat[val]:
                     minmax_list.append([np.min(minmax), np.max(minmax)])
@@ -176,7 +176,7 @@ class Display(OVBaseClass):
 
             elif array_size < 20 or self.var_showall.get():
                 if i > 0:
-                    a.set_prop_cycle("color", color)
+                    a.set_prop_cycle("color", [color])
                 plots = a.plot(dat[val], "o-", label=val, markeredgecolor="none", clip_on=False)
 
                 a.set_ylabel(val)
@@ -185,7 +185,7 @@ class Display(OVBaseClass):
                 self.error_display("Too many values to display")
 
         except TypeError:
-            a.set_prop_cycle("color", color)
+            a.set_prop_cycle("color", [color])
             if self.var.get() == 0:
                 pass
             else:
@@ -471,7 +471,7 @@ class Display(OVBaseClass):
                 else:
                     for i, val in enumerate(values):
                         cc = plt.rcParams["axes.prop_cycle"].by_key()["color"] * 10
-                        par_list[i].set_prop_cycle("color", cc[i])
+                        par_list[i].set_prop_cycle("color", [cc[i]])
                         (p_list[i],) = par_list[i].plot(
                             dat[val], "o-", label=val, markeredgecolor="none", clip_on=False
                         )
