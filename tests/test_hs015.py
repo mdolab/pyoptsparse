@@ -248,6 +248,33 @@ class TestHS15(OptTest):
         assert_allclose(data["obj"], objMajor)
         self.assertEqual(len(data[majorOnlyKey]), len(objMajor))
 
+    @parameterized.expand(["IPOPT", "Uno"])
+    def test_history_allowSens(self, optName):
+        self.optName = optName
+        self.setup_optProb()
+        self.optimize(storeHistory=True)
+        hist = History(self.histFileName, flag="r")
+        callCounters = [int(i) for i in hist.getCallCounters()]
+        sensCallCounters = [i for i in callCounters if "funcs" not in hist.read(i)]
+        if len(sensCallCounters) == 0:
+            self.skipTest(f"The {optName} history has no gradient evaluations without function values")
+        sensCallCounter = sensCallCounters[0]
+
+        # with names=None, values that are not stored at gradient evaluations are left out
+        data = hist.getValues(callCounters=callCounters, major=False, allowSens=True)
+        self.assertEqual(set(data.keys()), {"xvars", "fail", "iter", "time", "isMajor"})
+        nValid = len([i for i in callCounters if not hist.read(i)["fail"]])
+        self.assertEqual(data["xvars"].shape, (nValid, 2))
+        self.assertEqual(data["iter"].shape, (nValid, 1))
+
+        # values stored at gradient evaluations can be requested explicitly
+        data = hist.getValues(names=["xvars", "iter"], callCounters=[sensCallCounter], major=False, allowSens=True)
+        assert_allclose(data["xvars"], [hist.read(sensCallCounter)["xuser"]["xvars"]])
+
+        # requesting a value that is not stored at a gradient evaluation raises an error
+        with self.assertRaises(ValueError):
+            hist.getValues(names=["xvars", "obj"], callCounters=[sensCallCounter], major=False, allowSens=True)
+
     def test_snopt_hotstart(self):
         self.optName = "SNOPT"
         self.setup_optProb()
